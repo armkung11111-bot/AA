@@ -1,0 +1,225 @@
+local env = getgenv()
+local Players = game:GetService("Players")
+local Input = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local endpoints = game:GetService("ReplicatedStorage")
+    :WaitForChild("endpoints", 10)
+local remotes = endpoints
+    and endpoints:WaitForChild("client_to_server", 10)
+local portal = remotes and remotes:FindFirstChild("open_event_portal")
+
+if not portal or not portal:IsA("RemoteFunction") then
+    warn("[SummerF6] กรุณารันในล็อบบี้")
+    return
+end
+
+-- ปิดการทำงานของเวอร์ชันก่อน
+local previous = env.SummerF6
+if previous then
+    previous.active = false
+
+    if previous.connection then
+        previous.connection:Disconnect()
+    end
+
+    if previous.teleportConnection then
+        previous.teleportConnection:Disconnect()
+    end
+end
+
+if env.SummerTraceV2 then
+    env.SummerTraceV2.active = false
+end
+
+local state = {
+    active = true,
+    busy = false,
+    teleporting = false,
+    teleportFailed = false,
+}
+env.SummerF6 = state
+
+local function isVisible(object)
+    local current = object
+
+    while current and current ~= playerGui do
+        if current:IsA("GuiObject") and not current.Visible then
+            return false
+        end
+
+        if current:IsA("ScreenGui") and not current.Enabled then
+            return false
+        end
+
+        current = current.Parent
+    end
+
+    return current == playerGui
+end
+
+local function findStart()
+    local matches = {}
+
+    for _, object in ipairs(playerGui:GetDescendants()) do
+        if object:IsA("TextButton") or object:IsA("TextLabel") then
+            local text = object.Text:gsub("<[^>]+>", "")
+            text = text:match("^%s*(.-)%s*$"):lower()
+
+            if text == "start" and isVisible(object) then
+                local button = object
+
+                while button and button ~= playerGui
+                    and not button:IsA("GuiButton") do
+                    button = button.Parent
+                end
+
+                if button and button:IsA("GuiButton")
+                    and button.AbsoluteSize.X > 0
+                    and button.AbsoluteSize.Y > 0 then
+                    matches[button] = true
+                end
+            end
+        end
+    end
+
+    local found
+    for button in pairs(matches) do
+        if found then
+            error("พบ Start หลายปุ่ม กรุณาปิดเมนูอื่นก่อน")
+        end
+        found = button
+    end
+
+    return found
+end
+
+local function pressStart(button)
+    -- ใช้ตัวจัดการคลิกเดิมของปุ่ม เมื่อมีและตัวรันรองรับ
+    if type(firesignal) == "function"
+        and type(getconnections) == "function" then
+
+        local ok, connections = pcall(
+            getconnections, button.MouseButton1Click
+        )
+
+        if ok and type(connections) == "table" then
+            for _, connection in pairs(connections) do
+                if connection.Enabled ~= false then
+                    firesignal(button.MouseButton1Click)
+                    return
+                end
+            end
+        end
+    end
+
+    -- คลิกจำลองเมื่อใช้ตัวจัดการคลิกโดยตรงไม่ได้
+    local virtualInput = game:GetService("VirtualInputManager")
+    local inset = GuiService:GetGuiInset()
+    local center = button.AbsolutePosition
+        + button.AbsoluteSize / 2
+        + inset
+
+    local x = math.round(center.X)
+    local y = math.round(center.Y)
+
+    virtualInput:SendMouseButtonEvent(x, y, 0, true, game, 0)
+    task.wait(0.05)
+    virtualInput:SendMouseButtonEvent(x, y, 0, false, game, 0)
+end
+
+state.teleportConnection = player.OnTeleport:Connect(function(status)
+    if not state.active or not state.busy then
+        return
+    end
+
+    if status == Enum.TeleportState.Failed then
+        state.teleporting = false
+        state.teleportFailed = true
+        warn("[SummerF6] วาร์ปล้มเหลว ตรวจข้อความจากเกม")
+    else
+        state.teleporting = true
+        print("[SummerF6] สถานะวาร์ป:", status.Name)
+    end
+end)
+
+local function enterSummer()
+    local button = findStart()
+
+    if not button then
+        print("[SummerF6] กำลังเปิด Summer Hunt — Hard")
+
+        local result = portal:InvokeServer("summer2_event", {
+            difficulty = "Hard",
+        })
+
+        if result == false then
+            error("เซิร์ฟเวอร์ปฏิเสธคำขอเปิดพอร์ทัล")
+        end
+
+        local deadline = os.clock() + 12
+
+        repeat
+            if not state.active or state.teleporting then
+                return
+            end
+
+            task.wait(0.2)
+            button = findStart()
+        until button or os.clock() >= deadline
+    end
+
+    if not state.active or state.teleporting then
+        return
+    end
+
+    if not button then
+        error("ยังไม่พบ Start ที่มองเห็นได้ ตรวจหน้าจัดทีม")
+    end
+
+    print("[SummerF6] กำลังกด Start")
+    pressStart(button)
+
+    local deadline = os.clock() + 15
+    repeat
+        task.wait(0.2)
+    until state.teleporting
+        or state.teleportFailed
+        or not state.active
+        or os.clock() >= deadline
+
+    if state.active and not state.teleporting
+        and not state.teleportFailed then
+        warn("[SummerF6] ส่งคำสั่ง Start แล้ว แต่ยังไม่พบการเริ่มวาร์ป")
+    end
+end
+
+state.connection = Input.InputBegan:Connect(function(key, processed)
+    if processed or Input:GetFocusedTextBox() then
+        return
+    end
+
+    if key.KeyCode ~= Enum.KeyCode.F6 or state.busy then
+        return
+    end
+
+    state.busy = true
+    state.teleporting = false
+    state.teleportFailed = false
+
+    local ok, reason = pcall(enterSummer)
+    if not ok then
+        warn("[SummerF6] " .. tostring(reason))
+    end
+
+    task.wait(2)
+
+    if not state.teleporting then
+        state.busy = false
+    end
+end)
+
+print("[SummerF6] พร้อม — ปิด Console แล้วกด F6 ครั้งเดียว")
